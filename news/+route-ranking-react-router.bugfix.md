@@ -1,0 +1,1 @@
+Backend route matching now ranks pages like React Router: a static segment outranks a dynamic one anywhere in the path, so the page that is rendered is the page whose `on_load` events run. A `[param]` route no longer matches the empty root path.

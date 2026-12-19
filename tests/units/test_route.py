@@ -205,3 +205,57 @@ def test_get_load_events_strips_frontend_path(
         "404": ["404"],
     }
     assert app.get_load_events(url_path) == expected
+
+
+@pytest.mark.parametrize(
+    ("routes", "path", "expected"),
+    [
+        # A static prefix outranks a catch-all that has none, in either order.
+        (
+            ["index", "[[...splat]]", "posts/[[...splat]]"],
+            "/posts/2024/hello",
+            "posts/[[...splat]]",
+        ),
+        (
+            ["index", "posts/[[...splat]]", "[[...splat]]"],
+            "/posts/2024/hello",
+            "posts/[[...splat]]",
+        ),
+        (["index", "[[...splat]]", "posts/[[...splat]]"], "/about", "[[...splat]]"),
+        # A static segment outranks a dynamic one after a shared dynamic prefix.
+        (
+            ["index", "[user]/[repo]", "[user]/settings/[[tab]]"],
+            "/octocat/settings",
+            "[user]/settings/[[tab]]",
+        ),
+        (
+            ["index", "[user]/[repo]", "[user]/settings/[[tab]]"],
+            "/octocat/settings/profile",
+            "[user]/settings/[[tab]]",
+        ),
+        (
+            ["index", "[user]/[repo]", "[user]/settings/[[tab]]"],
+            "/octocat/hello",
+            "[user]/[repo]",
+        ),
+        # An omitted optional segment still ranks as the shorter static route.
+        (["index", "[slug]", "docs/[[section]]"], "/docs", "docs/[[section]]"),
+        (["index", "[slug]", "docs/[[section]]"], "/docs/intro", "docs/[[section]]"),
+        (["index", "[slug]", "docs/[[section]]"], "/blog", "[slug]"),
+        (["[[page]]", "about"], "/about", "about"),
+        (["[[page]]", "about"], "/", "[[page]]"),
+        (["[[page]]", "about"], "/2", "[[page]]"),
+    ],
+)
+def test_get_router_ranks_routes_like_react_router(
+    routes: list[str], path: str, expected: str
+):
+    # React Router scores every route by its segments, so the page it renders
+    # must be the page whose on_load events the backend runs.
+    assert get_router(routes)(path) == expected
+
+
+def test_get_router_dynamic_segment_requires_a_value():
+    # `[id]` compiles to React Router's `:id`, which does not match an empty
+    # segment, so the root path has no page when there is no index route.
+    assert get_router(["[id]", "about"])("/") is None

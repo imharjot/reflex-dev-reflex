@@ -132,23 +132,62 @@ def replace_brackets_with_keywords(input_string: str) -> str:
     )
 
 
-def route_specificity(keyworded_route: str) -> tuple[int, int, int]:
-    """Get the specificity of a route with keywords.
+def route_specificity(keyworded_route: str) -> tuple[int]:
+    """Get the sort key ranking a route with keywords like React Router does.
 
-    The smaller the number, the more specific the route is.
+    The smaller the key, the more specific the route is. React Router scores a
+    route by its segment count, plus 10 per static segment and 3 per dynamic
+    one, minus 2 for a splat, plus 2 for every route but a splat. The highest
+    score matches first, so a static segment outranks a dynamic one wherever
+    it sits in the path.
 
     Args:
         keyworded_route: The route with keywords.
 
     Returns:
-        A tuple containing the counts of double catchall segments,
-        double segments, and single segments in the route.
+        A one-item tuple holding the negated score.
     """
-    return (
-        keyworded_route.count(constants.RouteRegex.DOUBLE_CATCHALL_SEGMENT),
-        keyworded_route.count(constants.RouteRegex.DOUBLE_SEGMENT),
-        keyworded_route.count(constants.RouteRegex.SINGLE_SEGMENT),
-    )
+    index = keyworded_route in ("", constants.PageNames.INDEX_ROUTE)
+    segments = ("/" + ("" if index else keyworded_route)).split("/")
+    splat = segments[-1] == constants.RouteRegex.DOUBLE_CATCHALL_SEGMENT
+    score = len(segments) + (-2 if splat else 2)
+    for segment in segments:
+        if segment == constants.RouteRegex.DOUBLE_CATCHALL_SEGMENT:
+            continue
+        if segment in (
+            constants.RouteRegex.SINGLE_SEGMENT,
+            constants.RouteRegex.DOUBLE_SEGMENT,
+        ):
+            score += 3
+        else:
+            score += 10 if segment else 1
+    return (-score,)
+
+
+def get_route_variants(keyworded_route: str) -> list[str]:
+    """Expand the optional segments of a route with keywords.
+
+    React Router ranks and matches each combination of an optional segment
+    being present or absent as a route of its own.
+
+    Args:
+        keyworded_route: The route with keywords.
+
+    Returns:
+        The routes with keywords with every optional segment either made
+        required or dropped.
+    """
+    variants = [[]]
+    for part in keyworded_route.split("/"):
+        if part == constants.RouteRegex.DOUBLE_SEGMENT:
+            variants = [
+                [*variant, *tail]
+                for variant in variants
+                for tail in ([constants.RouteRegex.SINGLE_SEGMENT], [])
+            ]
+        else:
+            variants = [[*variant, part] for variant in variants]
+    return ["/".join(variant) for variant in variants]
 
 
 def get_route_regex(keyworded_route: str) -> re.Pattern:
@@ -167,7 +206,7 @@ def get_route_regex(keyworded_route: str) -> re.Pattern:
     for part in path_parts:
         if part == constants.RouteRegex.SINGLE_SEGMENT:
             # Match a single segment (/slug)
-            regex_parts.append(r"/[^/]*")
+            regex_parts.append(r"/[^/]+")
         elif part == constants.RouteRegex.DOUBLE_SEGMENT:
             # Match a single optional segment (/slug or nothing)
             regex_parts.append(r"(/[^/]+)?")
@@ -195,16 +234,17 @@ def get_router(routes: list[str]) -> Callable[[str], str | None]:
         A function that takes a path and returns the first matching route,
         or None if no match is found.
     """
-    keyworded_routes = {
-        replace_brackets_with_keywords(route): route for route in routes
-    }
-    sorted_routes_by_specificity = sorted(
-        keyworded_routes.items(),
-        key=lambda item: route_specificity(item[0]),
+    # Registration order breaks ties, as in React Router.
+    ranked_routes = sorted(
+        (
+            (route_specificity(variant), position, variant, route)
+            for position, route in enumerate(routes)
+            for variant in get_route_variants(replace_brackets_with_keywords(route))
+        )
     )
     regexed_routes = [
-        (get_route_regex(keyworded_route), original_route)
-        for keyworded_route, original_route in sorted_routes_by_specificity
+        (get_route_regex(variant or constants.PageNames.INDEX_ROUTE), route)
+        for _, _, variant, route in ranked_routes
     ]
 
     @functools.lru_cache(maxsize=4096)
